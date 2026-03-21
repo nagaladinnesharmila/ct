@@ -101,7 +101,7 @@ def main():
 
     # ── Read nodes.csv ──────────────────────────────────────
     nodes = []
-    nodes_path = os.path.join("data", "nodes_ct.csv")
+    nodes_path = os.path.join("data", "nodes_data.csv")
     try:
         with open(nodes_path, newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
@@ -120,7 +120,7 @@ def main():
 
     # ── Read relationships.csv ──────────────────────────────
     rels = []
-    rels_path = os.path.join("data", "relationships_ct.csv")
+    rels_path = os.path.join("data", "relationships_data.csv")
     try:
         with open(rels_path, newline="", encoding="utf-8") as f:
             reader = csv.DictReader(f)
@@ -149,7 +149,7 @@ def main():
 
     # ── Run all operations ──────────────────────────────────
     try:
-        with driver.session(database="hsbckg") as session:
+        with driver.session(database="kgrag") as session:
             create_constraint(session)
             load_nodes(session, nodes)
             load_relationships(session, rels)

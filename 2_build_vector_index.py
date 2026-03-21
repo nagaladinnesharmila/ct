@@ -76,7 +76,7 @@ def main():
         auth=(NEO4J_USERNAME, NEO4J_PASSWORD)
     )
 
-    with driver.session(database="hsbckg") as session:
+    with driver.session(database="kgrag") as session:
         create_vector_index(session)
         embed_nodes(session)
 

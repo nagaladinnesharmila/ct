@@ -1,10 +1,10 @@
 import os
 from dotenv import load_dotenv
 from neo4j import GraphDatabase
-from langchain_openai import ChatOpenAI
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
 # ---------------------------------------------------
-# 🔧 LOAD ENV
+# 🔧 ENV
 # ---------------------------------------------------
 load_dotenv()
 
@@ -18,161 +18,162 @@ driver = GraphDatabase.driver(
     auth=(NEO4J_USERNAME, NEO4J_PASSWORD)
 )
 
-llm = ChatOpenAI(
-    model="gpt-4o-mini",
-    openai_api_key=OPENAI_API_KEY,
-    temperature=0
+llm = ChatOpenAI(model="gpt-4o-mini", openai_api_key=OPENAI_API_KEY)
+
+embeddings = OpenAIEmbeddings(
+    model="text-embedding-3-small",
+    openai_api_key=OPENAI_API_KEY
 )
 
 # ---------------------------------------------------
-# 🧠 STEP 1 — EXTRACT KEYWORD (LLM BASED)
+# 🧠 INTENT DETECTION
+# ---------------------------------------------------
+def detect_intent(q):
+    q = q.lower()
+
+    if "fail" in q:
+        return "FAIL"
+
+    if "reset" in q:
+        return "RESET"
+
+    if "impact" in q or "blast" in q:
+        return "FAILURE_ANALYSIS"
+
+    if "show" in q or "relations" in q:
+        return "RELATION"
+
+    if "capabilities" in q:
+        return "LIST_CAPABILITIES"
+
+    return "GENERAL"
+
+# ---------------------------------------------------
+# 🔍 KEYWORD EXTRACTION
 # ---------------------------------------------------
 def extract_keyword(question):
-    prompt = f"""
-    Extract the main entity (like UPI, Database, Server, Core Banking, etc.)
-    from the question.
-
-    Question: {question}
-
-    Return ONLY the keyword.
-    """
-
-    response = llm.invoke(prompt)
-    return response.content.strip()
-
+    prompt = f"Extract main entity from: {question}. Return only keyword."
+    return llm.invoke(prompt).content.strip()
 
 # ---------------------------------------------------
-# 🔍 STEP 2 — FIND NODE DYNAMICALLY
+# 🔎 FIND NODE
 # ---------------------------------------------------
 def find_node(keyword):
     query = """
     MATCH (n:CBSNode)
     WHERE toLower(n.label) CONTAINS toLower($kw)
-    RETURN n.nodeId AS id,
-           n.label AS label,
-           labels(n) AS labels
+    RETURN n.nodeId AS id, n.label AS label
     LIMIT 1
     """
-
-    with driver.session(database="hsbckg") as session:
-        result = session.run(query, {"kw": keyword})
-        return result.single()
-
+    with driver.session(database="kgrag") as session:
+        return session.run(query, {"kw": keyword}).single()
 
 # ---------------------------------------------------
-# 🔥 STEP 3 — GENERIC BLAST RADIUS
+# 🔁 VECTOR SEARCH (FALLBACK)
+# ---------------------------------------------------
+def vector_search(query_text):
+    emb = embeddings.embed_query(query_text)
+
+    query = """
+    CALL db.index.vector.queryNodes('cbs_node_embeddings', 3, $embedding)
+    YIELD node, score
+    RETURN node.nodeId AS id, node.label AS label
+    """
+
+    with driver.session(database="kgrag") as session:
+        return session.run(query, {"embedding": emb}).single()
+
+# ---------------------------------------------------
+# 🔥 BLAST RADIUS
 # ---------------------------------------------------
 def get_blast_radius(node_id):
     query = """
     MATCH (start:CBSNode {nodeId: $id})
     MATCH path = (start)-[*1..5]->(n)
-
-    RETURN start.label AS source,
-           collect(DISTINCT n.label) AS impacted
+    RETURN collect(DISTINCT n.label) AS impacted
     """
-
-    with driver.session(database="hsbckg") as session:
-        result = session.run(query, {"id": node_id})
-        return result.single()
-
+    with driver.session(database="kgrag") as session:
+        return session.run(query, {"id": node_id}).single()
 
 # ---------------------------------------------------
-# 🧾 STEP 4 — STRUCTURED OUTPUT
+# 🔗 RELATIONS
 # ---------------------------------------------------
-def format_answer(source, impacted_list):
-    services = []
-    customers = []
-    revenue = []
-    sla = []
-    risks = []
-
-    for item in impacted_list:
-        name = item.lower()
-
-        if "service" in name:
-            services.append(item)
-
-        elif "customer" in name or "clients" in name or "holders" in name:
-            customers.append(item)
-
-        elif "revenue" in name or "income" in name or "fee" in name:
-            revenue.append(item)
-
-        elif "sla" in name:
-            sla.append(item)
-
-    # 🔥 Business Risks (derived, not from graph)
-    if services:
-        risks.append("Service disruption and transaction failures")
-    if customers:
-        risks.append("Customer dissatisfaction and churn risk")
-    if sla:
-        risks.append("SLA breach and regulatory penalties")
-    if revenue:
-        risks.append("Revenue loss due to failed transactions")
-
-    return f"""
-### 🔥 Failure Detected
-**{source}**
-
----
-
-### 📊 Total Impact
-**{len(impacted_list)} nodes affected**
-
----
-
-### 🚨 Services Disrupted
-{chr(10).join(f"- {s}" for s in services) if services else "None"}
-
----
-
-### 👥 Customers Impacted
-{chr(10).join(f"- {c}" for c in customers) if customers else "None"}
-
----
-
-### 💰 Revenue Impact
-{chr(10).join(f"- {r}" for r in revenue) if revenue else "None"}
-
----
-
-### 📉 SLA Impact
-{chr(10).join(f"- {s}" for s in sla) if sla else "None"}
-
----
-
-### ⚠️ Business Risks
-{chr(10).join(f"- {r}" for r in risks) if risks else "None"}
-"""
-
+def get_node_relations(keyword):
+    query = """
+    MATCH (n:CBSNode)
+    WHERE toLower(n.label) CONTAINS toLower($kw)
+    OPTIONAL MATCH (n)-[r]->(m)
+    RETURN n.label AS source, m.label AS target, type(r) AS relation
+    LIMIT 50
+    """
+    with driver.session(database="kgrag") as session:
+        return [r.data() for r in session.run(query, {"kw": keyword})]
 
 # ---------------------------------------------------
-# 🤖 MAIN AGENT FUNCTION
+# 📊 LIST CAPABILITIES
+# ---------------------------------------------------
+def get_capabilities():
+    query = "MATCH (n:Capability) RETURN n.label AS name"
+    with driver.session(database="kgrag") as session:
+        return [r["name"] for r in session.run(query)]
+
+# ---------------------------------------------------
+# 🔴 FAIL NODE
+# ---------------------------------------------------
+def mark_failed(keyword):
+    query = """
+    MATCH (n:CBSNode)
+    WHERE toLower(n.label) CONTAINS toLower($kw)
+    SET n.status = 'FAILED'
+    RETURN n.label
+    """
+    with driver.session(database="kgrag") as session:
+        return session.run(query, {"kw": keyword}).single()
+
+# ---------------------------------------------------
+# 🔄 RESET
+# ---------------------------------------------------
+def reset_graph():
+    with driver.session(database="kgrag") as session:
+        session.run("MATCH (n) REMOVE n.status")
+
+# ---------------------------------------------------
+# 🤖 MAIN AGENT
 # ---------------------------------------------------
 def agent(question):
-    try:
-        print(f"\n🤖 Processing Question: {question}")
+    intent = detect_intent(question)
 
-        # 1. Extract keyword dynamically
-        keyword = extract_keyword(question)
-        print(f"🔍 Extracted Keyword: {keyword}")
+    keyword = extract_keyword(question)
 
-        # 2. Find node
-        node = find_node(keyword)
+    node = find_node(keyword)
 
-        if not node:
-            return f"❌ No node found for '{keyword}'"
+    if not node:
+        node = vector_search(question)
 
-        print(f"✅ Found Node: {node['label']}")
+    if intent == "FAIL":
+        mark_failed(keyword)
+        return f"🔴 {keyword} marked as FAILED"
 
-        # 3. Get blast radius
-        blast = get_blast_radius(node["id"])
+    if intent == "RESET":
+        reset_graph()
+        return "🔄 Graph reset"
 
-        impacted = blast["impacted"] if blast else []
+    if intent == "LIST_CAPABILITIES":
+        return "\n".join(get_capabilities())
 
-        # 4. Format response
-        return format_answer(node["label"], impacted)
+    if intent == "RELATION":
+        return "Showing relationships graph"
 
-    except Exception as e:
-        return f"❌ Error: {str(e)}"
+    if not node:
+        return "❌ No node found"
+
+    blast = get_blast_radius(node["id"])
+    impacted = blast["impacted"]
+
+    return f"""
+🔥 Failure Detected: {node['label']}
+
+📊 Impact: {len(impacted)} nodes
+
+{chr(10).join("- " + i for i in impacted)}
+"""
