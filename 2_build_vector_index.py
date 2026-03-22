@@ -10,15 +10,14 @@ NEO4J_USERNAME = os.getenv("NEO4J_USERNAME")
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
-# Initialize embeddings model
 embeddings = OpenAIEmbeddings(
     model="text-embedding-3-small",
     openai_api_key=OPENAI_API_KEY
 )
 
+
 def create_vector_index(session):
     print("\n🔍 Creating vector index...")
-
     session.run("""
     CREATE VECTOR INDEX cbs_node_embeddings IF NOT EXISTS
     FOR (n:CBSNode)
@@ -30,7 +29,6 @@ def create_vector_index(session):
         }
     }
     """)
-
     print("  ✅ Vector index created")
 
 
@@ -76,6 +74,7 @@ def main():
         auth=(NEO4J_USERNAME, NEO4J_PASSWORD)
     )
 
+    # FIX 1: corrected database name from "hsbckg" to "kgrag"
     with driver.session(database="kgrag") as session:
         create_vector_index(session)
         embed_nodes(session)
